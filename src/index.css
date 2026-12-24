@@ -204,22 +204,22 @@ button {
   border: none;
   background: transparent;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--ink-primary);
-  padding: 3px 4px;
+  padding: 2px 3px;
   border-radius: 4px;
-  min-width: 48px;
-  width: 112px;
+  min-width: 44px;
+  width: 92px;
   transition: background 120ms ease;
 }
 
 .meta-input.meta-sm {
-  width: 82px;
+  width: 76px;
 }
 
 .meta-input.meta-xs {
-  width: 34px;
+  width: 30px;
   text-transform: uppercase;
   text-align: center;
 }
@@ -248,14 +248,14 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 11px;
+  gap: 5px;
+  height: 31px;
+  padding: 0 9px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-hairline);
   background: var(--surface-chrome);
   color: var(--ink-primary);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
   transition: background 120ms ease, border-color 120ms ease, transform 80ms ease;
@@ -1065,19 +1065,19 @@ button {
    ========================================================================== */
 .toast-banner {
   position: fixed;
-  bottom: 18px;
+  bottom: 68px;
   left: 72px;
   z-index: 60;
   background: var(--ink-primary);
   color: #ffffff;
-  padding: 9px 14px;
+  padding: 8px 13px;
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-float);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   pointer-events: none;
 }
 
@@ -1089,6 +1089,238 @@ button {
   background: var(--surface-subtle);
   border: 1px dashed var(--border-hairline);
   border-radius: var(--radius-md);
+}
+
+/* ==========================================================================
+   Voice Walkdown Bar & Smart Walk / Circle Prompt
+   ========================================================================== */
+.viewport-stage.cursor-pointer {
+  cursor: pointer;
+}
+
+.btn-voice {
+  border-color: var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--ink-primary);
+}
+
+.btn-voice.open {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+
+.btn-voice.listening {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+
+.voice-command-bar {
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border-hairline);
+  padding: 6px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 25;
+  flex-shrink: 0;
+}
+
+.voice-bar-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.voice-mic-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: #ffffff;
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: all 140ms ease;
+}
+
+.voice-mic-btn:hover {
+  border-color: var(--ink-primary);
+}
+
+.voice-mic-btn.listening {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.2);
+}
+
+.voice-input-form {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.voice-cmd-input {
+  flex: 1;
+  height: 30px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: #ffffff;
+  padding: 0 10px;
+  font-size: 12.5px;
+  color: var(--ink-primary);
+  outline: none;
+  min-width: 140px;
+}
+
+.voice-cmd-input:focus {
+  border-color: var(--accent-blue);
+  box-shadow: 0 0 0 2px rgba(29, 78, 216, 0.14);
+}
+
+.voice-bar-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.voice-status-line {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  min-width: 0;
+}
+
+.voice-interim {
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.voice-feedback {
+  color: var(--ink-secondary);
+}
+
+.voice-error {
+  color: #b91c1c;
+  font-weight: 500;
+}
+
+.voice-quick-chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.voice-example-chip {
+  border: 1px solid var(--border-hairline);
+  background: #ffffff;
+  color: var(--ink-secondary);
+  border-radius: var(--radius-pill);
+  padding: 2px 9px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.voice-example-chip:hover {
+  border-color: var(--ink-primary);
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+.banner-stat {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  padding-left: 8px;
+  border-left: 1px solid var(--border-hairline);
+}
+
+.circle-prompt-popover {
+  position: absolute;
+  z-index: 45;
+  width: 296px;
+  background: #ffffff;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-float);
+  padding: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.circle-prompt-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.circle-prompt-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.voice-mini-mic {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--ink-primary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.voice-mini-mic.listening {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+
+.detected-tags-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.detected-tags-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.detected-tag-chip {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+
+.detected-tag-chip.active {
+  background: var(--ink-primary);
+  border-color: var(--ink-primary);
+  color: #ffffff;
 }
 
 @media (max-width: 980px) {

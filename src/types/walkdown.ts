@@ -1,4 +1,5 @@
 export type ToolId =
+  | 'smart_walk'
   | 'select'
   | 'pan'
   | 'verify'
@@ -9,6 +10,38 @@ export type ToolId =
   | 'text_note'
   | 'punch_pin'
   | 'eraser';
+
+export interface PdfLineSegment {
+  id: string;
+  page: number;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  /** Length in normalized page units */
+  length: number;
+  orientation: 'horizontal' | 'vertical' | 'diagonal';
+}
+
+export interface PdfTagBox {
+  id: string;
+  page: number;
+  text: string;
+  /** Normalized canonical tag key (e.g. "XV-101", "T-101") */
+  canonical: string;
+  /** Whether this text looks like an equipment/valve/instrument/line tag */
+  isTag: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PageGeometryIndex {
+  page: number;
+  segments: PdfLineSegment[];
+  tags: PdfTagBox[];
+}
 
 export type LayerKey = 'verified' | 'redline' | 'deletion' | 'note' | 'punch';
 

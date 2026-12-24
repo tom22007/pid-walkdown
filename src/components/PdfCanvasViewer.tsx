@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Maximize2,
+  Mic,
   Minus,
   Plus,
 } from 'lucide-react';
@@ -14,13 +15,34 @@ import type {
   LayerKey,
   MarkupItem,
   NewMarkupDraft,
+  PageGeometryIndex,
   Point,
+  PunchCategory,
   ToolId,
 } from '../types/walkdown';
 import { buildRevisionCloudSvgPath, simplifyPoints } from '../utils/geometry';
+import {
+  extractPageGeometry,
+  findSmartTargetAtPoint,
+  findTagsInsideRect,
+  probeRasterLineAtPoint,
+  type SmartHoverTarget,
+} from '../utils/pdfVectorExtractor';
 
 const workerBlob = new Blob([pdfWorkerSource], { type: 'text/javascript' });
 pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(workerBlob);
+
+export interface CirclePromptState {
+  page: number;
+  rect: { x: number; y: number; width: number; height: number };
+  screenX: number;
+  screenY: number;
+  detectedTags: string[];
+  tagId: string;
+  mode: 'punch' | 'redline' | 'note';
+  category: PunchCategory;
+  text: string;
+}
 
 interface PdfCanvasViewerProps {
   pdfBytes: ArrayBuffer;
@@ -28,7 +50,10 @@ interface PdfCanvasViewerProps {
   numPages: number;
   onNumPagesChange: (n: number) => void;
   onPageChange: (page: number) => void;
+  onGeometryIndexed: (allPages: Record<number, PageGeometryIndex>) => void;
+  geometryByPage: Record<number, PageGeometryIndex>;
   activeTool: ToolId;
+  smartClickLayer: 'verified' | 'redline' | 'deletion';
   strokeSize: 'sm' | 'md' | 'lg';
   straightHighlight: boolean;
   palette: ColorPalette;
@@ -36,13 +61,21 @@ interface PdfCanvasViewerProps {
   markups: MarkupItem[];
   selectedMarkupId: string | null;
   focusRequest: { x: number; y: number; nonce: number } | null;
+  zoomRequest: { action: 'in' | 'out' | 'fit'; nonce: number } | null;
+  circlePrompt: CirclePromptState | null;
+  isVoiceListening: boolean;
+  onToggleVoiceListening: () => void;
+  onCirclePromptChange: (next: CirclePromptState | null) => void;
+  onCommitCirclePrompt: (prompt: CirclePromptState) => void;
   onSelectMarkup: (id: string | null) => void;
   onAddMarkup: (markup: NewMarkupDraft) => void;
   onDeleteMarkup: (id: string) => void;
   onMoveMarkup: (id: string, dx: number, dy: number) => void;
+  onSmartFeedback: (message: string) => void;
 }
 
 type DraftShape =
+  | { kind: 'smart_lasso'; points: Point[]; startClient: { x: number; y: number } }
   | { kind: 'stroke'; layer: LayerKey; points: Point[]; strokeWidth: number; opacity: number }
   | { kind: 'line'; layer: LayerKey; start: Point; end: Point; strokeWidth: number; opacity: number; arrowEnd?: boolean }
   | { kind: 'cloud'; layer: LayerKey; start: Point; end: Point; strokeWidth: number }
@@ -55,6 +88,7 @@ const STROKE_WIDTH_MAP: Record<'sm' | 'md' | 'lg', { pen: number; highlight: num
 };
 
 const TOOL_HINTS: Record<ToolId, string> = {
+  smart_walk: 'Click any pipe line or tag to highlight it — or circle an area to prompt for a note/punch.',
   select: 'Click a markup or punch pin to inspect or drag it.',
   pan: 'Drag anywhere to pan. Scroll wheel to zoom.',
   verify: 'Highlight verified piping, valves, or tags. Hold Shift for straight pipe runs.',
@@ -85,7 +119,10 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
   numPages,
   onNumPagesChange,
   onPageChange,
+  onGeometryIndexed,
+  geometryByPage,
   activeTool,
+  smartClickLayer,
   strokeSize,
   straightHighlight,
   palette,
@@ -93,10 +130,17 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
   markups,
   selectedMarkupId,
   focusRequest,
+  zoomRequest,
+  circlePrompt,
+  isVoiceListening,
+  onToggleVoiceListening,
+  onCirclePromptChange,
+  onCommitCirclePrompt,
   onSelectMarkup,
   onAddMarkup,
   onDeleteMarkup,
   onMoveMarkup,
+  onSmartFeedback,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -112,13 +156,14 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
   useEffect(() => {
     zoomRef.current = zoom;
   }, [zoom]);
+
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 32, y: 28 });
   const [isSpaceHeld, setIsSpaceHeld] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
   const [draft, setDraft] = useState<DraftShape | null>(null);
+  const [hoverTarget, setHoverTarget] = useState<SmartHoverTarget | null>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
 
-  // Inline text placement popover state
   const [textPopover, setTextPopover] = useState<{
     point: Point;
     screenX: number;
@@ -130,42 +175,50 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
   const panStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const dragMoveRef = useRef<{ id: string; lastPt: Point } | null>(null);
 
-  const fitPageToViewport = useCallback(
-    (w: number, h: number) => {
-      const el = containerRef.current;
-      if (!el) return;
-      const padX = 56;
-      const padY = 92;
-      const availW = Math.max(200, el.clientWidth - padX);
-      const availH = Math.max(200, el.clientHeight - padY);
-      const nextZoom = Math.min(availW / w, availH / h, 1.5);
-      const clampedZoom = Math.max(0.2, Math.min(4, nextZoom));
-      setZoom(clampedZoom);
-      setPan({
-        x: Math.round((el.clientWidth - w * clampedZoom) / 2),
-        y: Math.round((el.clientHeight - h * clampedZoom) / 2) - 10,
-      });
-    },
-    []
-  );
+  const fitPageToViewport = useCallback((w: number, h: number) => {
+    const el = containerRef.current;
+    if (!el) return;
+    const padX = 56;
+    const padY = 96;
+    const availW = Math.max(200, el.clientWidth - padX);
+    const availH = Math.max(200, el.clientHeight - padY);
+    const nextZoom = Math.min(availW / w, availH / h, 1.5);
+    const clampedZoom = Math.max(0.2, Math.min(4, nextZoom));
+    setZoom(clampedZoom);
+    setPan({
+      x: Math.round((el.clientWidth - w * clampedZoom) / 2),
+      y: Math.round((el.clientHeight - h * clampedZoom) / 2) - 8,
+    });
+  }, []);
 
-  // Load PDF document when bytes change
+  // Load PDF document & extract vector lines + tag boxes for every sheet
   useEffect(() => {
     let cancelled = false;
 
     const loadingTask = pdfjsLib.getDocument({ data: pdfBytes.slice(0) });
     loadingTask.promise
-      .then((doc) => {
+      .then(async (doc) => {
         if (cancelled) return;
         setRenderError(null);
         pdfDocRef.current = doc;
         onNumPagesChange(doc.numPages);
-        return doc.getPage(1).then((firstPage) => {
+
+        const firstPage = await doc.getPage(1);
+        if (cancelled) return;
+        const vp = firstPage.getViewport({ scale: 1 });
+        setPageSize({ width: vp.width, height: vp.height });
+        fitPageToViewport(vp.width, vp.height);
+
+        // Extract vector line segments and tags across all pages in the background
+        const indexed: Record<number, PageGeometryIndex> = {};
+        for (let p = 1; p <= doc.numPages; p++) {
           if (cancelled) return;
-          const vp = firstPage.getViewport({ scale: 1 });
-          setPageSize({ width: vp.width, height: vp.height });
-          fitPageToViewport(vp.width, vp.height);
-        });
+          const pageObj = p === 1 ? firstPage : await doc.getPage(p);
+          indexed[p] = await extractPageGeometry(pageObj, p);
+        }
+        if (!cancelled) {
+          onGeometryIndexed(indexed);
+        }
       })
       .catch((err) => {
         if (!cancelled) {
@@ -179,7 +232,7 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
       pdfDocRef.current = null;
       void loadingTask.destroy();
     };
-  }, [pdfBytes, fitPageToViewport, onNumPagesChange]);
+  }, [pdfBytes, fitPageToViewport, onNumPagesChange, onGeometryIndexed]);
 
   // Render active page at crisp DPI scaled to current zoom
   useEffect(() => {
@@ -201,7 +254,6 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
         );
 
         const dpr = window.devicePixelRatio || 1;
-        // Clamp raster scale so ultra-high zoom stays crisp without blowing browser canvas limits
         const renderScale = Math.min(Math.max(zoom * dpr, 1.5), 4.0);
         const vp = page.getViewport({ scale: renderScale });
 
@@ -209,7 +261,7 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
           try {
             renderTaskRef.current.cancel();
           } catch {
-            // ignore cancel error
+            // ignore cancel
           }
         }
 
@@ -238,11 +290,40 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
     };
   }, [pdfBytes, currentPage, numPages, zoom]);
 
-  // Focus pan when user clicks an item in Inspector
+  const zoomAroundCenter = useCallback((factor: number, clientX?: number, clientY?: number) => {
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const cx = clientX !== undefined ? clientX - rect.left : rect.width / 2;
+    const cy = clientY !== undefined ? clientY - rect.top : rect.height / 2;
+
+    setZoom((prevZoom) => {
+      const nextZoom = Math.max(0.25, Math.min(5, prevZoom * factor));
+      const scaleRatio = nextZoom / prevZoom;
+      setPan((prevPan) => ({
+        x: cx - (cx - prevPan.x) * scaleRatio,
+        y: cy - (cy - prevPan.y) * scaleRatio,
+      }));
+      return nextZoom;
+    });
+  }, []);
+
+  // Voice zoom requests
+  useEffect(() => {
+    if (!zoomRequest) return;
+    const frame = window.requestAnimationFrame(() => {
+      if (zoomRequest.action === 'in') zoomAroundCenter(1.25);
+      else if (zoomRequest.action === 'out') zoomAroundCenter(1 / 1.25);
+      else fitPageToViewport(pageSize.width, pageSize.height);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [zoomRequest, zoomAroundCenter, fitPageToViewport, pageSize.width, pageSize.height]);
+
+  // Focus pan when user clicks an item in Inspector or triggers a voice find/verify
   useEffect(() => {
     if (!focusRequest || !containerRef.current) return;
     const el = containerRef.current;
-    const targetZoom = Math.max(zoomRef.current, 1.25);
+    const targetZoom = Math.max(zoomRef.current, 1.15);
     const frame = window.requestAnimationFrame(() => {
       setZoom(targetZoom);
       setPan({
@@ -272,24 +353,6 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
     };
   }, []);
 
-  const zoomAroundCenter = (factor: number, clientX?: number, clientY?: number) => {
-    const el = containerRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const cx = clientX !== undefined ? clientX - rect.left : rect.width / 2;
-    const cy = clientY !== undefined ? clientY - rect.top : rect.height / 2;
-
-    setZoom((prevZoom) => {
-      const nextZoom = Math.max(0.25, Math.min(5, prevZoom * factor));
-      const scaleRatio = nextZoom / prevZoom;
-      setPan((prevPan) => ({
-        x: cx - (cx - prevPan.x) * scaleRatio,
-        y: cy - (cy - prevPan.y) * scaleRatio,
-      }));
-      return nextZoom;
-    });
-  };
-
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
@@ -309,12 +372,13 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
   };
 
   const isPanMode = activeTool === 'pan' || isSpaceHeld;
+  const pageIndex = geometryByPage[currentPage];
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Ignore clicks on bottom HUD or text popover
-    if ((e.target as HTMLElement).closest('.bottom-hud, .inline-text-popover')) return;
+    if ((e.target as HTMLElement).closest('.bottom-hud, .inline-text-popover, .circle-prompt-popover')) {
+      return;
+    }
 
-    // Middle mouse or Pan tool / Spacebar
     if (e.button === 1 || isPanMode) {
       e.preventDefault();
       setIsPanning(true);
@@ -324,7 +388,6 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
     }
 
     if (e.button !== 0) return;
-
     const pt = clientToNormalized(e.clientX, e.clientY);
     if (!pt) return;
 
@@ -332,8 +395,19 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
       onSelectMarkup(null);
       return;
     }
-
     if (activeTool === 'eraser') return;
+
+    if (activeTool === 'smart_walk') {
+      // Dismiss any open circle prompt if user starts a fresh gesture elsewhere
+      if (circlePrompt) onCirclePromptChange(null);
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      setDraft({
+        kind: 'smart_lasso',
+        points: [pt],
+        startClient: { x: e.clientX, y: e.clientY },
+      });
+      return;
+    }
 
     if (activeTool === 'text_note') {
       const el = containerRef.current;
@@ -354,8 +428,8 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
 
     if (activeTool === 'punch_pin') {
       const existingPins = markups.filter((m) => m.kind === 'punch');
-      const nextNum = existingPins.length + 1;
-      const pinCode = `P-${String(nextNum).padStart(2, '0')}`;
+      const pinCode = `P-${String(existingPins.length + 1).padStart(2, '0')}`;
+      const hit = findSmartTargetAtPoint(pt, pageIndex, pageSize.width / pageSize.height);
       onAddMarkup({
         kind: 'punch',
         page: currentPage,
@@ -363,7 +437,7 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
         x: pt.x,
         y: pt.y,
         pinCode,
-        tagId: '',
+        tagId: hit?.kind === 'tag' ? hit.tag.canonical : '',
         issueType: 'Deficiency',
         category: 'Cat B',
         status: 'Open',
@@ -451,14 +525,24 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
       return;
     }
 
-    if (!draft) return;
     const pt = clientToNormalized(e.clientX, e.clientY);
     if (!pt) return;
+
+    // Live hover snapping in Smart Walk mode when not actively dragging
+    if (!draft) {
+      if (activeTool === 'smart_walk' && !isPanMode) {
+        const target = findSmartTargetAtPoint(pt, pageIndex, pageSize.width / pageSize.height);
+        setHoverTarget(target);
+      } else if (hoverTarget) {
+        setHoverTarget(null);
+      }
+      return;
+    }
 
     const aspect = pageSize.width / pageSize.height;
     setDraft((prev) => {
       if (!prev) return null;
-      if (prev.kind === 'stroke') {
+      if (prev.kind === 'smart_lasso' || prev.kind === 'stroke') {
         return { ...prev, points: [...prev.points, pt] };
       }
       if (prev.kind === 'line') {
@@ -469,7 +553,7 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
     });
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (isPanning) {
       setIsPanning(false);
       panStartRef.current = null;
@@ -482,6 +566,155 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
     }
 
     if (!draft) return;
+
+    if (draft.kind === 'smart_lasso') {
+      const pts = draft.points;
+      const dragPx = Math.hypot(
+        e.clientX - draft.startClient.x,
+        e.clientY - draft.startClient.y
+      );
+
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const p of pts) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+      }
+      const spanW = maxX - minX;
+      const spanH = maxY - minY;
+      const isClick = dragPx < 12 && spanW < 0.014 && spanH < 0.014;
+
+      if (isClick) {
+        // SMART CLICK: snap to vector pipe line or tag (or raster probe fallback)
+        const clickPt = pts[0];
+        const aspect = pageSize.width / pageSize.height;
+        let hit = findSmartTargetAtPoint(clickPt, pageIndex, aspect);
+
+        if (!hit && canvasRef.current) {
+          const rasterSeg = probeRasterLineAtPoint(canvasRef.current, clickPt, currentPage);
+          if (rasterSeg) hit = { kind: 'line', segment: rasterSeg };
+        }
+
+        if (hit) {
+          const widths = STROKE_WIDTH_MAP[strokeSize];
+          if (hit.kind === 'line') {
+            if (smartClickLayer === 'deletion') {
+              const s = hit.segment;
+              const bx = Math.min(s.x1, s.x2) - 0.004;
+              const by = Math.min(s.y1, s.y2) - 0.004;
+              const bw = Math.max(0.014, Math.abs(s.x2 - s.x1) + 0.008);
+              const bh = Math.max(0.014, Math.abs(s.y2 - s.y1) + 0.008);
+              onAddMarkup({
+                kind: 'strike_x',
+                page: currentPage,
+                layer: 'deletion',
+                x: bx,
+                y: by,
+                width: bw,
+                height: bh,
+                strokeWidth: widths.pen * 1.15,
+              });
+              onSmartFeedback('Marked pipe line as Deleted / Not Installed');
+            } else {
+              onAddMarkup({
+                kind: 'line',
+                page: currentPage,
+                layer: smartClickLayer,
+                start: { x: hit.segment.x1, y: hit.segment.y1 },
+                end: { x: hit.segment.x2, y: hit.segment.y2 },
+                strokeWidth: smartClickLayer === 'verified' ? widths.highlight : widths.pen * 1.35,
+                opacity: smartClickLayer === 'verified' ? 0.45 : 0.92,
+              });
+              onSmartFeedback(
+                smartClickLayer === 'verified'
+                  ? `Verified ${hit.segment.orientation} pipe segment`
+                  : `Redlined ${hit.segment.orientation} pipe segment`
+              );
+            }
+          } else {
+            const t = hit.tag;
+            if (smartClickLayer === 'deletion') {
+              onAddMarkup({
+                kind: 'strike_x',
+                page: currentPage,
+                layer: 'deletion',
+                x: t.x - 0.004,
+                y: t.y - 0.004,
+                width: t.width + 0.008,
+                height: t.height + 0.008,
+                strokeWidth: widths.pen * 1.15,
+              });
+              onSmartFeedback(`Marked ${t.canonical} as Deleted`);
+            } else {
+              const cy = t.y + t.height / 2;
+              onAddMarkup({
+                kind: 'line',
+                page: currentPage,
+                layer: smartClickLayer,
+                start: { x: t.x - 0.004, y: cy },
+                end: { x: t.x + t.width + 0.004, y: cy },
+                strokeWidth: Math.max(0.012, t.height * 0.95),
+                opacity: smartClickLayer === 'verified' ? 0.48 : 0.35,
+              });
+              onSmartFeedback(
+                smartClickLayer === 'verified'
+                  ? `Verified tag ${t.canonical}`
+                  : `Redlined tag ${t.canonical}`
+              );
+            }
+          }
+        } else {
+          onSmartFeedback('No pipe line or tag detected under click — click closer to a line or circle an area.');
+        }
+      } else if (spanW > 0.012 || spanH > 0.012) {
+        // CIRCLE / LASSO GESTURE: place revision cloud + detect tags inside + open Quick Prompt!
+        const pad = 0.004;
+        const rect = {
+          x: Math.max(0, minX - pad),
+          y: Math.max(0, minY - pad),
+          width: Math.min(1 - Math.max(0, minX - pad), Math.max(0.025, spanW + pad * 2)),
+          height: Math.min(1 - Math.max(0, minY - pad), Math.max(0.025, spanH + pad * 2)),
+        };
+
+        onAddMarkup({
+          kind: 'cloud',
+          page: currentPage,
+          layer: 'redline',
+          x: rect.x,
+          y: rect.y,
+          width: rect.width,
+          height: rect.height,
+          strokeWidth: STROKE_WIDTH_MAP[strokeSize].pen,
+        });
+
+        const tagsInCircle = findTagsInsideRect(rect, pageIndex).map((t) => t.canonical);
+        const el = containerRef.current;
+        const elRect = el?.getBoundingClientRect();
+        const anchorX = (rect.x + rect.width) * pageSize.width * zoom + pan.x + 12;
+        const anchorY = rect.y * pageSize.height * zoom + pan.y;
+        const maxW = (elRect?.width ?? 760) - 312;
+        const maxH = (elRect?.height ?? 560) - 255;
+
+        onCirclePromptChange({
+          page: currentPage,
+          rect,
+          screenX: Math.max(16, Math.min(maxW, anchorX)),
+          screenY: Math.max(16, Math.min(maxH, anchorY)),
+          detectedTags: tagsInCircle,
+          tagId: tagsInCircle[0] ?? '',
+          mode: 'punch',
+          category: 'Cat B',
+          text: '',
+        });
+      }
+
+      setDraft(null);
+      return;
+    }
 
     if (draft.kind === 'stroke') {
       const simplified = simplifyPoints(draft.points);
@@ -538,7 +771,7 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
       onDeleteMarkup(markup.id);
       return;
     }
-    if (activeTool === 'select' || markup.kind === 'punch') {
+    if (activeTool === 'select' || (markup.kind === 'punch' && activeTool !== 'smart_walk')) {
       e.stopPropagation();
       onSelectMarkup(markup.id);
       const pt = clientToNormalized(e.clientX, e.clientY);
@@ -569,7 +802,6 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
     (m) => m.page === currentPage && layerVisibility[m.layer]
   );
 
-  // Order layers so yellow verification highlights render cleanly behind lines and pins
   const orderedPageMarkups = [
     ...pageMarkups.filter((m) => m.layer === 'verified'),
     ...pageMarkups.filter((m) => m.layer !== 'verified' && m.kind !== 'punch'),
@@ -578,11 +810,15 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
 
   const cursorClass = isPanMode
     ? `cursor-pan ${isPanning ? 'panning' : ''}`
-    : activeTool === 'select'
-      ? 'cursor-default'
-      : activeTool === 'text_note'
-        ? 'cursor-text'
-        : 'cursor-crosshair';
+    : activeTool === 'smart_walk'
+      ? hoverTarget
+        ? 'cursor-pointer'
+        : 'cursor-crosshair'
+      : activeTool === 'select'
+        ? 'cursor-default'
+        : activeTool === 'text_note'
+          ? 'cursor-text'
+          : 'cursor-crosshair';
 
   const renderMarkupElement = (m: MarkupItem) => {
     const color = palette[m.layer];
@@ -828,11 +1064,121 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
     }
   };
 
-  const renderDraft = () => {
-    if (!draft) return null;
-    const color = palette[draft.layer];
+  const renderSmartHoverPreview = () => {
+    if (activeTool !== 'smart_walk' || draft || !hoverTarget) return null;
     const w = pageSize.width;
     const h = pageSize.height;
+    const previewColor = palette[smartClickLayer];
+
+    if (hoverTarget.kind === 'line') {
+      const s = hoverTarget.segment;
+      const mx = ((s.x1 + s.x2) / 2) * w;
+      const my = ((s.y1 + s.y2) / 2) * h;
+      const label = `Click to ${smartClickLayer === 'verified' ? 'verify' : smartClickLayer} pipe`;
+      return (
+        <g pointerEvents="none">
+          <line
+            x1={s.x1 * w}
+            y1={s.y1 * h}
+            x2={s.x2 * w}
+            y2={s.y2 * h}
+            stroke={previewColor}
+            strokeWidth={14}
+            strokeOpacity={0.38}
+            strokeLinecap="round"
+          />
+          <line
+            x1={s.x1 * w}
+            y1={s.y1 * h}
+            x2={s.x2 * w}
+            y2={s.y2 * h}
+            stroke="#0284c7"
+            strokeWidth={2}
+            strokeDasharray="6 4"
+            strokeLinecap="round"
+          />
+          <g transform={`translate(${mx - 62}, ${Math.max(12, my - 28)})`}>
+            <rect x={0} y={0} width={124} height={20} rx={5} fill="#0f172a" fillOpacity={0.9} />
+            <text
+              x={62}
+              y={13.5}
+              textAnchor="middle"
+              fill="#ffffff"
+              fontSize={9.5}
+              fontWeight={600}
+              fontFamily="Inter, sans-serif"
+            >
+              {label}
+            </text>
+          </g>
+        </g>
+      );
+    }
+
+    const t = hoverTarget.tag;
+    const tx = (t.x - 0.004) * w;
+    const ty = (t.y - 0.004) * h;
+    const tw = (t.width + 0.008) * w;
+    const th = (t.height + 0.008) * h;
+    const label = `Click to ${smartClickLayer === 'verified' ? 'verify' : smartClickLayer} ${t.canonical}`;
+    const pillW = Math.max(118, label.length * 6.1 + 16);
+
+    return (
+      <g pointerEvents="none">
+        <rect
+          x={tx}
+          y={ty}
+          width={tw}
+          height={th}
+          rx={4}
+          fill={previewColor}
+          fillOpacity={0.34}
+          stroke="#0284c7"
+          strokeWidth={1.8}
+          strokeDasharray="4 3"
+        />
+        <g transform={`translate(${tx}, ${Math.max(10, ty - 24)})`}>
+          <rect x={0} y={0} width={pillW} height={20} rx={5} fill="#0f172a" fillOpacity={0.92} />
+          <text
+            x={pillW / 2}
+            y={13.5}
+            textAnchor="middle"
+            fill="#ffffff"
+            fontSize={9.5}
+            fontWeight={600}
+            fontFamily="Inter, sans-serif"
+          >
+            {label}
+          </text>
+        </g>
+      </g>
+    );
+  };
+
+  const renderDraft = () => {
+    if (!draft) return null;
+    const w = pageSize.width;
+    const h = pageSize.height;
+
+    if (draft.kind === 'smart_lasso') {
+      if (draft.points.length < 2) return null;
+      const d = draft.points
+        .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${(p.x * w).toFixed(1)} ${(p.y * h).toFixed(1)}`)
+        .join(' ');
+      return (
+        <path
+          d={d}
+          fill="rgba(220, 38, 38, 0.07)"
+          stroke={palette.redline}
+          strokeWidth={2.4}
+          strokeDasharray="6 4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      );
+    }
+
+    const color = palette[draft.layer];
 
     if (draft.kind === 'stroke') {
       const d = draft.points
@@ -902,11 +1248,16 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
+      onPointerLeave={() => setHoverTarget(null)}
     >
-      {/* Subtle contextual tool hint */}
       <div className="active-tool-banner">
-        <strong>{activeTool.replace('_', ' ').toUpperCase()}</strong>
+        <strong>{activeTool === 'smart_walk' ? 'SMART WALK' : activeTool.replace('_', ' ').toUpperCase()}</strong>
         <span>{TOOL_HINTS[activeTool]}</span>
+        {activeTool === 'smart_walk' && pageIndex && (
+          <span className="banner-stat">
+            {pageIndex.segments.length} lines · {pageIndex.tags.filter((t) => t.isTag).length} tags detected
+          </span>
+        )}
       </div>
 
       {renderError ? (
@@ -932,8 +1283,138 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
               viewBox={`0 0 ${pageSize.width} ${pageSize.height}`}
             >
               {orderedPageMarkups.map(renderMarkupElement)}
+              {renderSmartHoverPreview()}
               {renderDraft()}
             </svg>
+          </div>
+        </div>
+      )}
+
+      {/* Circle-to-Annotate Quick Prompt (Type or Dictate!) */}
+      {circlePrompt && circlePrompt.page === currentPage && (
+        <div
+          id="circle-prompt-popover"
+          className="circle-prompt-popover"
+          style={{
+            left: circlePrompt.screenX,
+            top: circlePrompt.screenY,
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div className="circle-prompt-header">
+            <span className="circle-prompt-title">Circled Area Note</span>
+            <button
+              id="btn-circle-prompt-mic"
+              type="button"
+              className={`voice-mini-mic ${isVoiceListening ? 'listening' : ''}`}
+              onClick={onToggleVoiceListening}
+              title={isVoiceListening ? 'Listening — speak your note and say "save"' : 'Dictate note by voice'}
+            >
+              <Mic size={12} />
+              {isVoiceListening ? 'Listening…' : 'Dictate'}
+            </button>
+          </div>
+
+          {circlePrompt.detectedTags.length > 0 && (
+            <div className="detected-tags-row">
+              <span className="detected-tags-label">Detected:</span>
+              {circlePrompt.detectedTags.slice(0, 4).map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  className={`detected-tag-chip ${circlePrompt.tagId === tag ? 'active' : ''}`}
+                  onClick={() => onCirclePromptChange({ ...circlePrompt, tagId: tag })}
+                >
+                  {tag}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="inline-layer-switch" style={{ width: '100%', display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)' }}>
+            {(
+              [
+                ['punch', 'Punch Pin'],
+                ['redline', 'Redline Note'],
+                ['note', 'Comment'],
+              ] as const
+            ).map(([mId, mLabel]) => (
+              <button
+                key={mId}
+                type="button"
+                className={`inline-layer-btn ${circlePrompt.mode === mId ? 'active' : ''}`}
+                onClick={() => onCirclePromptChange({ ...circlePrompt, mode: mId })}
+              >
+                {mLabel}
+              </button>
+            ))}
+          </div>
+
+          {circlePrompt.mode === 'punch' && (
+            <div className="field-grid">
+              <input
+                id="circle-prompt-tag"
+                className="form-input"
+                placeholder="Tag ID (e.g. XV-101)"
+                value={circlePrompt.tagId}
+                onChange={(e) => onCirclePromptChange({ ...circlePrompt, tagId: e.target.value })}
+              />
+              <select
+                id="circle-prompt-cat"
+                className="form-select"
+                value={circlePrompt.category}
+                onChange={(e) =>
+                  onCirclePromptChange({ ...circlePrompt, category: e.target.value as PunchCategory })
+                }
+              >
+                <option value="Cat A">Cat A (Pre-Comm)</option>
+                <option value="Cat B">Cat B (Pre-Handover)</option>
+                <option value="Cat C">Cat C (Minor)</option>
+              </select>
+            </div>
+          )}
+
+          <textarea
+            id="circle-prompt-text"
+            autoFocus
+            className="inline-text-area"
+            placeholder={
+              isVoiceListening
+                ? 'Speak your observation now… say "save" when done'
+                : 'Type or click Dictate to add a note for this circled area…'
+            }
+            value={circlePrompt.text}
+            onChange={(e) => onCirclePromptChange({ ...circlePrompt, text: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                onCommitCirclePrompt(circlePrompt);
+              } else if (e.key === 'Escape') {
+                onCirclePromptChange(null);
+              }
+            }}
+          />
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+            <span style={{ fontSize: 10.5, color: '#64748b' }}>Enter to save · Esc to keep cloud only</span>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                id="btn-circle-prompt-cancel"
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onCirclePromptChange(null)}
+              >
+                Skip
+              </button>
+              <button
+                id="btn-circle-prompt-save"
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => onCommitCirclePrompt(circlePrompt)}
+              >
+                Save
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -992,7 +1473,7 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
         </div>
       )}
 
-      {/* Floating Bottom Viewport HUD: Sheet Nav + Zoom + Quick Layer Toggles */}
+      {/* Floating Bottom Viewport HUD */}
       <div className="bottom-hud" onPointerDown={(e) => e.stopPropagation()}>
         {numPages > 1 && (
           <>

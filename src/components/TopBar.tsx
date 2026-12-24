@@ -4,6 +4,7 @@ import {
   Download,
   FilePlus2,
   FileSpreadsheet,
+  Mic,
   PanelRightClose,
   PanelRightOpen,
   Redo2,
@@ -19,6 +20,8 @@ interface TopBarProps {
   canRedo: boolean;
   isExporting: boolean;
   inspectorOpen: boolean;
+  voiceBarOpen: boolean;
+  isVoiceListening: boolean;
   onUpdateMetadata: (patch: Partial<DrawingMetadata>) => void;
   onOpenPdfFile: (file: File) => void;
   onLoadSample: () => void;
@@ -27,6 +30,7 @@ interface TopBarProps {
   onExportPdf: () => void;
   onExportCsv: () => void;
   onToggleInspector: () => void;
+  onToggleVoiceBar: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -36,6 +40,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   canRedo,
   isExporting,
   inspectorOpen,
+  voiceBarOpen,
+  isVoiceListening,
   onUpdateMetadata,
   onOpenPdfFile,
   onLoadSample,
@@ -44,6 +50,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onExportPdf,
   onExportCsv,
   onToggleInspector,
+  onToggleVoiceBar,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -56,7 +63,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           </div>
           <div>
             <h1 className="brand-title">P&amp;ID Walkdown</h1>
-            <span className="brand-subtitle">C&amp;Q Digital Redline</span>
+            <span className="brand-subtitle">Voice &amp; Smart Redline</span>
           </div>
         </div>
 
@@ -92,7 +99,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           title="Load built-in 2-sheet WFI / CIP IFC sample P&ID"
         >
           <Sparkles size={14} />
-          Sample P&amp;ID
+          Sample
         </button>
       </div>
 
@@ -150,6 +157,17 @@ export const TopBar: React.FC<TopBarProps> = ({
       <div className="top-bar-right">
         {hasDocument && (
           <>
+            <button
+              id="btn-voice-toggle-top"
+              type="button"
+              className={`btn btn-voice ${isVoiceListening ? 'listening' : voiceBarOpen ? 'open' : ''}`}
+              onClick={onToggleVoiceBar}
+              title="Toggle Voice Walkdown command bar & hands-free mic"
+            >
+              <Mic size={14} />
+              <span>{isVoiceListening ? 'Listening' : 'Voice'}</span>
+            </button>
+
             <button
               id="btn-undo"
               type="button"

@@ -9,6 +9,7 @@ import {
   MessageSquareText,
   MousePointer2,
   PenTool,
+  Wand2,
   X,
 } from 'lucide-react';
 import type { ColorPalette, LayerKey, ToolId } from '../types/walkdown';
@@ -17,10 +18,12 @@ interface ToolRailProps {
   activeTool: ToolId;
   strokeSize: 'sm' | 'md' | 'lg';
   straightHighlight: boolean;
+  smartClickLayer: 'verified' | 'redline' | 'deletion';
   palette: ColorPalette;
   onSelectTool: (tool: ToolId) => void;
   onStrokeSizeChange: (size: 'sm' | 'md' | 'lg') => void;
   onToggleStraightHighlight: () => void;
+  onCycleSmartClickLayer: () => void;
 }
 
 interface ToolDef {
@@ -35,12 +38,21 @@ export const ToolRail: React.FC<ToolRailProps> = ({
   activeTool,
   strokeSize,
   straightHighlight,
+  smartClickLayer,
   palette,
   onSelectTool,
   onStrokeSizeChange,
   onToggleStraightHighlight,
+  onCycleSmartClickLayer,
 }) => {
-  const navTools: ToolDef[] = [
+  const smartAndNavTools: ToolDef[] = [
+    {
+      id: 'smart_walk',
+      label: 'Smart Walk — Click any line/tag to highlight, or circle an area to prompt for a note',
+      kbd: 'S',
+      layer: smartClickLayer,
+      icon: <Wand2 size={16} />,
+    },
     { id: 'select', label: 'Select / Move Markup', kbd: 'V', icon: <MousePointer2 size={16} /> },
     { id: 'pan', label: 'Pan Sheet (or hold Space)', kbd: 'H', icon: <Hand size={16} /> },
   ];
@@ -48,7 +60,7 @@ export const ToolRail: React.FC<ToolRailProps> = ({
   const markupTools: ToolDef[] = [
     {
       id: 'verify',
-      label: 'Verify Highlighter (Yellow-line)',
+      label: 'Verify Highlighter (Manual Yellow-line)',
       kbd: 'Y',
       layer: 'verified',
       icon: <Highlighter size={16} />,
@@ -119,15 +131,34 @@ export const ToolRail: React.FC<ToolRailProps> = ({
     </button>
   );
 
+  const smartClickLabel =
+    smartClickLayer === 'verified'
+      ? 'Click: Verify'
+      : smartClickLayer === 'redline'
+        ? 'Click: Redline'
+        : 'Click: Delete';
+
   return (
     <aside className="tool-rail" aria-label="Walkdown markup tools">
-      {navTools.map(renderBtn)}
+      {smartAndNavTools.map(renderBtn)}
       <div className="tool-group-sep" />
       {markupTools.map(renderBtn)}
       <div className="tool-group-sep" />
       {utilityTools.map(renderBtn)}
 
       <div className="tool-subcontrols">
+        {activeTool === 'smart_walk' && (
+          <button
+            id="btn-smart-click-mode"
+            type="button"
+            className="mini-toggle active"
+            onClick={onCycleSmartClickLayer}
+            title="Cycle what clicking a pipe line does: Verify (Yellow) → Redline → Delete"
+          >
+            {smartClickLabel}
+          </button>
+        )}
+
         {activeTool === 'verify' && (
           <button
             id="btn-straight-highlight"
